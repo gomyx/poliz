@@ -1,104 +1,61 @@
 # poliz
 
-poliz handles alpn scan for TLS certificates with no configuration and no third-party packages.
+HTTP request replay tool: poliz takes requests captured in a browser HAR file and sends selected ones again with changes.
 
-poliz - alpn scan for TLS certificates, in Python
+## From capture to reproduction
 
+A bug appears after a particular sequence of requests with a particular set of headers. Copying them one at a time as curl commands loses the order, and the session cookie expires halfway through. Working from the archive keeps the whole exchange together.
 
-## Documentation
-
-- [Usage guide](./USAGE.md): commands, flags and exit codes
-- [Design notes](./DESIGN.md): scope and the decisions behind the output format
-- [FAQ](./FAQ.md): common questions about alpn scan
-- [Changelog](./CHANGELOG.md): what changed in each release
-- [Examples](./EXAMPLES.md): sample inputs and the reports they produce
-- [Releases](https://github.com/gomyx/poliz/releases) and [wiki](https://github.com/gomyx/poliz/wiki)
-
-## Getting it
+## Usage
 
 ```sh
-pip install git+https://github.com/gomyx/poliz
+poliz list session.har
+poliz send session.har --match '/api/cart' --host staging.local
+poliz send session.har --set 'header:Authorization=Bearer $TOKEN' --diff
 ```
 
-Single file, standard library only. Works on Python 3.10 or newer.
+`list` numbers each request with its method, status, size and time. Selection works by number, range or pattern.
 
-## Running it
+## Safety first
 
-```sh
-python -m poliz sample.tls
-```
+Only GET and HEAD requests are sent unless `--allow-write` is given. Replaying a captured POST can place a second order or delete something again. Requests are also never sent to the original host unless `--original-host` is passed, so the default failure mode is a refusal.
 
-From code:
+## Changing requests
 
-```python
-from main import run
+`--set` overrides a header, query parameter or JSON body field. Values may refer to environment variables, so tokens stay out of your shell history when the reference is single quoted. `--drop` removes a header, which is the quick way to find out which one the server actually depends on.
 
-code = run(["--fail-fast", "sample.tls"])
-raise SystemExit(code)
-```
+## Comparing responses
 
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
+With `--diff`, each new response is compared with the recorded one: status, selected headers and body. JSON bodies are compared structurally, and fields that always change such as timestamps can be ignored by path. The result is a short report of real behavioural differences.
 
-## Flags
+## Carrying values forward
 
-| Option | Effect |
-|---|---|
-| `--format ndjson` | one JSON object per finding |
-| `-` | read from stdin |
-| `--limit N` | inspect at most N certificates |
-| `--fail-fast` | stop at the first finding |
-| `--write` | save a repaired copy as <input>.fixed |
+A login response often supplies an identifier that later requests need. `--extract name=body.data.id` captures it and `{name}` in subsequent requests is replaced, including inside recorded URLs when the old value is found there. Without this a replay fails at the second step for reasons unrelated to the bug.
 
-## Motivation
+## Handling the file
 
-The short version: PEM bundles can hold certificates in any order, but servers expect leaf first. Also, the subject CN is ignored by modern clients when a SAN extension is present.
+A HAR contains cookies and tokens in clear text. `poliz scrub` writes a copy with authorisation headers, cookies and common secret fields replaced, which is the version to attach to a ticket. Response bodies may still hold personal data, so read it before sending.
 
-## What it catches
+## Timing
 
-- Public certificate lifetimes are capped and keep getting shorter.
-- Clock skew on a client makes a fresh certificate look not-yet-valid.
-- Intermediate certificates must be sent by the server; clients rarely fetch them.
+Requests are sent one after another by default. `--preserve-timing` reproduces the original gaps, useful for bugs that depend on overlapping calls, and `--parallel` reproduces the concurrency recorded in the capture. It is not a load testing tool and caps repetition at one hundred.
 
-## Questions
+## Exit status
 
-**Will it modify my TLS certificates?**
-No. `--write` creates a separate file and leaves the original alone.
+It exits 0 if every sent request matched expectations, 1 if any differed and 2 if the archive could not be parsed.
 
-**Does it work in pipelines?**
-That is the main use. Check the exit code, or parse the ndjson.
+## Large captures
 
-**How big can inputs be?**
-Inputs are processed certificate by certificate, so size is bounded by disk, not memory.
+A browsing session can hold thousands of entries, mostly images, fonts and analytics beacons. `--api-only` keeps requests whose response was JSON or XML, which usually reduces the list to the handful that matter.
 
-**Why one file?**
-So it can be vendored into a repo and reviewed in a few minutes.
+## Exporting
 
+`poliz curl 12` prints a single entry as a curl command with secrets replaced by variable references, convenient for pasting into a bug report. The order of headers is kept as recorded.
 
-## Helping out
+## Installing
 
-Bug reports with a tiny reproducing certificate get fixed first.
+It is a small command with no browser extension to add.
 
-## Notes on TLS certificates
+## Scripted use
 
-PEM bundles can hold certificates in any order, but servers expect leaf first. The subject CN is ignored by modern clients when a SAN extension is present. Public certificate lifetimes are capped and keep getting shorter. Clock skew on a client makes a fresh certificate look not-yet-valid. Intermediate certificates must be sent by the server; clients rarely fetch them. Wildcards cover exactly one label, not sub-subdomains.
-
-## Sample output
-
-```
-poliz [pass] certificate #1: PEM bundles can hold certificates in any order, but servers 
-poliz [pass] certificate #2: the subject CN is ignored by modern clients when a SAN exten
-poliz [repair] certificate #3: public certificate lifetimes are capped and keep getting sho
-poliz [note] certificate #4: clock skew on a client makes a fresh certificate look not-ye
-```
-
-## Tests
-
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
-
-## Choices made
-
-Output is ordered and reproducible. Ambiguity is reported, never guessed. Findings go to stdout, diagnostics to stderr.
-
-## History
-
-- v0.1.0: initial tagged release.
+All commands accept `--json`, so results can be collected and compared by another program.
